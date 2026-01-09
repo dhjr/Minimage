@@ -6,9 +6,19 @@ import path from "path";
 import { program } from "commander";
 import sharp from "sharp";
 import chalk from "chalk";
+import inquirer from "inquirer";
+import { createSpinner } from "nanospinner";
 
-const SUPPORTED_EXTS = [".jpg", ".jpeg", ".png"];
-const SUPPORTED_FORMATS = ["webp", "jpeg", "png", "avif", "tiff"]; // NEW
+const SUPPORTED_INPUTS = [
+  ".jpg",
+  ".jpeg",
+  ".png",
+  ".webp",
+  ".WebP",
+  ".PNG",
+  ".JPEG",
+].map((ext) => ext.toLowerCase());
+const SUPPORTED_OUTPUTS = ["WebP", "PNG", "JPEG"];
 
 program
   .name("minimage")
@@ -21,11 +31,10 @@ program
   )
   .option(
     "-q, --quality <n>",
-    "Image quality 1-100 (default 80)",
+    "Quality 1-100 (default 80)",
     (v) => parseInt(v, 10),
     80
   )
-  .option("-f, --format <type>", "Output format (default: webp)", "webp") // NEW
   .option("-r, --recursive", "process subdirectories", false)
   .option("--dry-run", "show actions without writing files", false)
   .parse(process.argv);
@@ -33,23 +42,27 @@ program
 const opts = program.opts();
 const inputFolder = path.resolve(program.args[0]);
 
-// Validate format // NEW
-if (!SUPPORTED_FORMATS.includes(opts.format)) {
-  console.error(
-    chalk.red(
-      `\n❌ Invalid format "${
-        opts.format
-      }". Supported formats: ${SUPPORTED_FORMATS.join(", ")}\n`
-    )
-  );
-  process.exit(1);
-}
-
 console.log(
-  chalk.bold.bgGreenBright.greenBright(
-    `\n📷 Minimage - CLI Image Converter (format: ${opts.format})\n`
-  )
+  chalk.bold.bgGreenBright.greenBright("\n📷 Minimage - CLI Image Converter\n")
 );
+
+// Ask the user what format they want -- inquirer.js
+async function askFormat() {
+  const answers = await inquirer.prompt([
+    {
+      type: "list",
+      name: "format",
+      message: "Choose the output image format (default WebP):",
+      choices: [
+        { name: "WebP", value: "webp" },
+        { name: "PNG", value: "png" },
+        { name: "JPEG", value: "jpeg" },
+      ],
+      default: "webp",
+    },
+  ]);
+  return answers.format;
+}
 
 async function collectFiles(dir) {
   let results = [];
@@ -61,23 +74,30 @@ async function collectFiles(dir) {
       results.push(...sub);
     } else {
       const ext = path.extname(ent.name).toLowerCase();
-      if (SUPPORTED_EXTS.includes(ext)) results.push(full);
+      if (SUPPORTED_INPUTS.includes(ext)) results.push(full);
     }
   }
   return results;
 }
 
-async function processFile(file) {
+async function getAllFiles(inputFolder) {
+  const spinner = createSpinner("Collecting files...").start();
+  const files = await collectFiles(inputFolder);
+  spinner.success({ text: `Found ${files.length} image(s)` });
+  return files;
+}
+
+async function processFile(file, targetFormat) {
   const rel = path.relative(inputFolder, file);
   const base = path.basename(rel, path.extname(rel));
   const outDir = opts.out
     ? path.join(path.resolve(opts.out), path.dirname(rel))
     : path.dirname(file);
-  const outFile = path.join(outDir, base + `.${opts.format}`);
+  const outFile = path.join(outDir, base + "." + targetFormat);
 
   if (opts.dryRun) {
     console.log(
-      chalk.yellow(`[DRY] ${file} -> ${outFile} (quality ${opts.quality})`)
+      `[DRY] ${file} -> ${outFile} (format ${targetFormat}, quality ${opts.quality})`
     );
     return;
   }
@@ -85,40 +105,40 @@ async function processFile(file) {
   await fs.mkdir(outDir, { recursive: true });
 
   try {
-    // NEW: dynamic format
-    let transformer = sharp(file);
-    if (opts.format === "webp")
-      transformer = transformer.webp({ quality: opts.quality });
-    else if (opts.format === "jpeg")
-      transformer = transformer.jpeg({ quality: opts.quality });
-    else if (opts.format === "png")
-      transformer = transformer.png({ quality: opts.quality });
-    else if (opts.format === "avif")
-      transformer = transformer.avif({ quality: opts.quality });
-    else if (opts.format === "tiff")
-      transformer = transformer.tiff({ quality: opts.quality });
+    const image = sharp(file);
 
-    await transformer.toFile(outFile);
-    console.log(chalk.green(`✔ Converted: ${file} -> ${outFile}`));
+    const formatMap = {
+      webp: () => image.webp({ quality: opts.quality }),
+      png: () => image.png({ compressionLevel: 9 }),
+      jpeg: () => image.jpeg({ quality: opts.quality }),
+    };
+
+    const handler = formatMap[targetFormat];
+    if (!handler) throw new Error(`Unsupported format: ${targetFormat}`);
+
+    await handler().toFile(outFile);
+    console.log(`Converted: ${file} -> ${outFile}`);
   } catch (err) {
-    console.error(chalk.red(`❌ Error processing ${file}: ${err.message}`));
+    console.error(`Error processing ${file}: ${err.message}`);
   }
 }
 
 (async () => {
   const stat = await fs.stat(inputFolder);
   if (!stat.isDirectory()) {
-    console.error(chalk.red("❌ Input must be a directory."));
+    console.error("Input must be a directory.");
     process.exit(1);
   }
 
-  const files = await collectFiles(inputFolder);
+  const files = await getAllFiles(inputFolder);
   if (files.length === 0) {
-    console.log(chalk.yellow("⚠ No images found."));
+    console.log("No images found.");
     return;
   }
 
-  for (const file of files) await processFile(file);
+  const targetFormat = await askFormat();
 
-  console.log(chalk.cyan("\n✨ Done.\n"));
+  for (const file of files) await processFile(file, targetFormat);
+
+  console.log(chalk.green.bold("\n✅ Done.\n"));
 })();
